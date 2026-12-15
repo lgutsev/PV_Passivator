@@ -100,6 +100,7 @@ def xml_frames(path, expected_symbols, nelm, ediff, expected_nelect=None, expect
                 index = len(frames) + len(rejected)
                 scf = node.findall('scstep')
                 reason = None
+                last_de = {}
                 if len(scf) < 2 or len(scf) >= nelm:
                     reason = 'SCF convergence unproven or NELM reached'
                 else:
@@ -108,8 +109,11 @@ def xml_frames(path, expected_symbols, nelm, ediff, expected_nelect=None, expect
                     # held to EDIFF.
                     for name in ('e_fr_energy', 'e_0_energy'):
                         vals = [s.find(f"energy/i[@name='{name}']") for s in scf[-2:]]
-                        if any(v is None for v in vals) or (
-                                name == 'e_fr_energy' and abs(float(vals[-1].text) - float(vals[0].text)) > ediff):
+                        if any(v is None for v in vals):
+                            reason = 'last SCF energy changes exceed EDIFF or are missing'
+                            continue
+                        last_de[name] = abs(float(vals[-1].text) - float(vals[0].text))
+                        if name == 'e_fr_energy' and last_de[name] > ediff:
                             reason = 'last SCF energy changes exceed EDIFF or are missing'
                 try:
                     def array(xpath):
@@ -130,6 +134,11 @@ def xml_frames(path, expected_symbols, nelm, ediff, expected_nelect=None, expect
                     if reason is None:
                         at = Atoms(symbols, scaled_positions=pos, cell=cell, pbc=True)
                         at.info['REF_energy'] = energy
+                        # safeguard: the sigma->0 change is recorded per frame and flagged above EDIFF (a warning, not a
+                        # rejection), so such frames stay visible and can be dropped later
+                        at.info['scf_last_dE_fr'] = last_de['e_fr_energy']
+                        at.info['scf_last_dE_0'] = last_de['e_0_energy']
+                        at.info['scf_e0_above_ediff'] = bool(last_de['e_0_energy'] > ediff)
                         at.set_array('REF_forces', forces)
                         if stress is not None:
                             at.info['REF_stress'] = vasp_kbar_to_ase_stress(stress)
@@ -358,6 +367,11 @@ def export_dataset(packages, out, split_plan=None, stride=1, elements=None):
             f['stress_frames'] += int('REF_stress' in at.info)
             if at.info['kpoints'] not in f['kpoints']:
                 f['kpoints'].append(at.info['kpoints'])
+            f['e0_above_ediff_frames'] = f.get('e0_above_ediff_frames', 0) + int(bool(at.info.get('scf_e0_above_ediff')))
+    warnings = [{'job': at.info['job_id'], 'step': at.info['step'], 'frame_index': at.info['frame_index'],
+                 'split': at.info['split'], 'scf_last_dE_0': at.info['scf_last_dE_0'],
+                 'scf_last_dE_fr': at.info['scf_last_dE_fr'], 'warning': 'sigma->0 energy change above EDIFF'}
+                for ats in partition.values() for at in ats if at.info.get('scf_e0_above_ediff')]
     n_stress = sum(f['stress_frames'] for f in families.values())
     limitations = ['No independent validation when all references form one connected bundle',
                    'Training data include dispersion in the DFT target; do not add D3 again to the fitted potential '
@@ -369,7 +383,7 @@ def export_dataset(packages, out, split_plan=None, stride=1, elements=None):
               'force_units': 'eV/Angstrom', 'stress_units': 'eV/Angstrom^3, ASE sign, Voigt xx yy zz yz xz xy',
               'allowed_elements': sorted(allowed) if allowed is not None else None,
               'files': files, 'families': families, 'jobs': records, 'job_splits': splits, 'components': groups,
-              'rejected': rejected, 'deduplicated': deduplicated,
+              'rejected': rejected, 'deduplicated': deduplicated, 'warnings': warnings,
               'ready_for_pilot': bool(partition['train'] and partition['valid']),
               'limitations': limitations}
     (out / 'dataset.json').write_text(json.dumps(result, indent=2) + '\n')

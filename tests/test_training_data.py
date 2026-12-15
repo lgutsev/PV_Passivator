@@ -203,6 +203,9 @@ def test_scf_criterion_is_free_energy_change_only(tmp_path):
     p.write_text(one(-1.00003))  # e_fr change 5e-7 < EDIFF 1e-6; e_0 change 3e-5 > EDIFF
     frames, rejected = xml_frames(p, ['He'], 60, 1e-6)
     assert len(frames) == 1 and not rejected
+    info = frames[0][1].info  # safeguard: e_0 change recorded and flagged, not rejected
+    assert info['scf_e0_above_ediff'] is True
+    assert info['scf_last_dE_0'] == pytest.approx(3e-5) and info['scf_last_dE_fr'] == pytest.approx(5e-7)
     p.write_text(one(-1.00003, with_e0=False))
     frames, rejected = xml_frames(p, ['He'], 60, 1e-6)
     assert not frames and 'missing' in rejected[0]['reason']
