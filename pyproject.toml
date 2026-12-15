@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pvpassivator"
-version = "0.1.0.dev0"
+version = "0.1.1"
 description = "Perovskite surface passivation: charge-balanced preparation, DFT-backed analysis, and (future) validated DFT-free adsorption prediction."
+license = {text = "MIT"}
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "ase>=3.23"]
 
