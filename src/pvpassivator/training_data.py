@@ -28,6 +28,11 @@ from ase import Atoms
 from ase.io import read, write
 from ase.units import GPa
 
+# Two jobs may compute the same geometry (e.g. scan point 0 = the minimum). Their labels must agree to within
+# SCF noise: separate SCF runs at EDIFF 1e-5..1e-6 eV differ by ~1e-5 eV/Angstrom in forces, so 1e-4 eV/Angstrom.
+DUPLICATE_ENERGY_ATOL = 1e-5   # eV per cell
+DUPLICATE_FORCE_ATOL = 1e-4    # eV/Angstrom, max component
+
 from .vasp_io import parse_run, compatible, HAMILTONIAN_KEYS
 
 # Element set of the Pb/Sn grain-boundary MLIP (UNIROMA_P2 plan 2026-11-07, section 2.1); F only with 4F-PEAI.
@@ -341,8 +346,18 @@ def export_dataset(packages, out, split_plan=None, stride=1, elements=None):
                 previous.info.update(at.info)
                 previous.set_array('REF_forces', at.arrays['REF_forces'].copy())
                 continue
-            if not np.isclose(at.info['REF_energy'], previous.info['REF_energy'], atol=1e-5, rtol=0) or not np.allclose(at.arrays['REF_forces'], previous.arrays['REF_forces'], atol=1e-5, rtol=0):
-                raise ValueError('duplicate geometry has conflicting energy/force labels')
+            d_e = abs(float(at.info['REF_energy']) - float(previous.info['REF_energy']))
+            d_f = float(np.max(np.abs(at.arrays['REF_forces'] - previous.arrays['REF_forces'])))
+            if d_e > DUPLICATE_ENERGY_ATOL or d_f > DUPLICATE_FORCE_ATOL:
+                raise ValueError(f"duplicate geometry has conflicting energy/force labels: {previous.info['job_id']}/"
+                                 f"{previous.info['step']} vs {at.info['job_id']}/{at.info['step']}, "
+                                 f"dE {d_e:.2e} eV, max dF {d_f:.2e} eV/A")
+            deduplicated.append({'geometry': digest, 'superseded_source': at.info['source_sha256'],
+                                 'kept_source': previous.info['source_sha256'],
+                                 'superseded': f"{at.info['job_id']}/{at.info['step']}",
+                                 'kept': f"{previous.info['job_id']}/{previous.info['step']}",
+                                 'dE_eV': d_e, 'max_dF_eV_per_A': d_f,
+                                 'reason': 'same geometry computed again; labels agree within SCF tolerance, first kept'})
             continue
         seen[digest] = (split, at)
         at.info['bundle_id'] = find(at.info['job_id'])

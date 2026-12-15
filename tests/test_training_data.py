@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from ase.io import read
 
-from pvpassivator.training_data import export_dataset, geometry_key, prepare_finetune, sha256, xml_frames
+from pvpassivator.training_data import DUPLICATE_FORCE_ATOL, export_dataset, geometry_key, prepare_finetune, sha256, xml_frames
 
 
 def xml(positions=(0.0, 0.1), scf_bad=False, charge=False, count=1):
@@ -216,3 +216,31 @@ def test_kpoints_comment_line_is_not_part_of_the_mesh(tmp_path):
     for comment in ('PD026 002_FAPbI3 Gamma-centred, proposed mesh (35 A rule)', 'k'):
         (tmp_path / 'KPOINTS').write_text(comment + '\n0\nGamma\n3 3 3\n0 0 0\n')
         assert parse_run(tmp_path).kpoints == '0 Gamma 3 3 3 0 0 0'
+
+
+def _shift_static_forces(q, job, delta):
+    gz=q/'outputs'/job/'static'/'vasprun.xml.gz'
+    with gzip.open(gz,'rt') as f: text=f.read()
+    with gzip.open(gz,'wt') as f: f.write(text.replace('<v>0.2 0.3 0.4</v>',f'<v>{0.2+delta} 0.3 0.4</v>'))
+
+
+def test_same_split_duplicate_kept_once_within_scf_noise(tmp_path):
+    # Scan point 0 recomputes the minimum: forces differ by SCF noise (1.8e-5 eV/A seen on TrpHI, PD039).
+    p=package(tmp_path/'p'); q=package(tmp_path/'q')
+    m=json.loads((q/'manifest.json').read_text()); m['identity']='rescan'
+    (q/'manifest.json').write_text(json.dumps(m))
+    _shift_static_forces(q,'slab',2e-5)
+    result=export_dataset([p,q],tmp_path/'dataset')
+    assert result['files']['train']['frames']==6
+    rescans=[d for d in result['deduplicated'] if 'max_dF_eV_per_A' in d]
+    assert rescans and max(d['max_dF_eV_per_A'] for d in rescans)==pytest.approx(2e-5,abs=1e-9)
+    assert all(d['kept'].split('/')[0]==sha256(p/'manifest.json')[:16] for d in rescans)
+
+
+def test_same_split_duplicate_with_different_labels_rejected(tmp_path):
+    p=package(tmp_path/'p'); q=package(tmp_path/'q')
+    m=json.loads((q/'manifest.json').read_text()); m['identity']='rescan'
+    (q/'manifest.json').write_text(json.dumps(m))
+    _shift_static_forces(q,'slab',10*DUPLICATE_FORCE_ATOL)
+    with pytest.raises(ValueError,match='conflicting energy/force labels: .*max dF 1.00e-03'):
+        export_dataset([p,q],tmp_path/'dataset')
