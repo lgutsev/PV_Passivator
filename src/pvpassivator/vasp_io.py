@@ -126,7 +126,8 @@ def parse_run(folder: str | Path, outcar: str = "OUTCAR") -> VaspRun:
     if (folder / "INCAR").exists():
         run.incar = parse_incar(folder / "INCAR")
     if (folder / "KPOINTS").exists():
-        run.kpoints = " ".join((folder / "KPOINTS").read_text(errors="replace").split()[1:])
+        # line 1 is a free comment (often the job name): the mesh is everything after it
+        run.kpoints = " ".join(" ".join((folder / "KPOINTS").read_text(errors="replace").splitlines()[1:]).split())
     oc = folder / outcar
     if not oc.exists():
         run.warnings.append("OUTCAR missing")

@@ -185,3 +185,31 @@ def test_unbalanced_reaction_rejected(tmp_path):
     m=json.loads((p/'manifest.json').read_text());m['reactions'][0]['equation']='slab -> complex'
     (p/'manifest.json').write_text(json.dumps(m))
     with pytest.raises(ValueError,match='do not balance'):export_dataset([p],tmp_path/'dataset')
+
+def test_scf_criterion_is_free_energy_change_only(tmp_path):
+    """VASP converges on the free-energy change; the sigma->0 value may move more and must only be present."""
+    def one(e0_last, with_e0=True):
+        steps = ((-1.0000005, -1.0), (-1.0, e0_last))
+        scf = ''.join('<scstep><energy><i name="e_fr_energy">{}</i>{}</energy></scstep>'.format(
+            fr, '<i name="e_0_energy">{}</i>'.format(z) if with_e0 else '') for fr, z in steps)
+        return ('<modeling><incar><i name="ENCUT">520</i><i name="ISPIN">1</i></incar>'
+                '<parameters><i name="NELECT">2</i><i name="NELM">60</i><i name="EDIFF">0.000001</i></parameters>'
+                '<atominfo><array name="atoms"><set><rc><c>He</c></rc></set></array></atominfo>'
+                f'<calculation>{scf}<energy><i name="e_fr_energy">-1.0</i></energy>'
+                '<structure><crystal><varray name="basis"><v>10 0 0</v><v>0 10 0</v><v>0 0 10</v></varray></crystal>'
+                '<varray name="positions"><v>0 0 0</v></varray></structure>'
+                '<varray name="forces"><v>0.2 0.3 0.4</v></varray></calculation></modeling>')
+    p = tmp_path / 'vasprun.xml'
+    p.write_text(one(-1.00003))  # e_fr change 5e-7 < EDIFF 1e-6; e_0 change 3e-5 > EDIFF
+    frames, rejected = xml_frames(p, ['He'], 60, 1e-6)
+    assert len(frames) == 1 and not rejected
+    p.write_text(one(-1.00003, with_e0=False))
+    frames, rejected = xml_frames(p, ['He'], 60, 1e-6)
+    assert not frames and 'missing' in rejected[0]['reason']
+
+
+def test_kpoints_comment_line_is_not_part_of_the_mesh(tmp_path):
+    from pvpassivator.vasp_io import parse_run
+    for comment in ('PD026 002_FAPbI3 Gamma-centred, proposed mesh (35 A rule)', 'k'):
+        (tmp_path / 'KPOINTS').write_text(comment + '\n0\nGamma\n3 3 3\n0 0 0\n')
+        assert parse_run(tmp_path).kpoints == '0 Gamma 3 3 3 0 0 0'

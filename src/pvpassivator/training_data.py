@@ -103,9 +103,13 @@ def xml_frames(path, expected_symbols, nelm, ediff, expected_nelect=None, expect
                 if len(scf) < 2 or len(scf) >= nelm:
                     reason = 'SCF convergence unproven or NELM reached'
                 else:
+                    # VASP's own criterion is the free-energy change (e_fr) below EDIFF; the sigma->0 value is an
+                    # extrapolation that may move slightly more in small-gap cells, so it must be present but is not
+                    # held to EDIFF.
                     for name in ('e_fr_energy', 'e_0_energy'):
                         vals = [s.find(f"energy/i[@name='{name}']") for s in scf[-2:]]
-                        if any(v is None for v in vals) or abs(float(vals[-1].text) - float(vals[0].text)) > ediff:
+                        if any(v is None for v in vals) or (
+                                name == 'e_fr_energy' and abs(float(vals[-1].text) - float(vals[0].text)) > ediff):
                             reason = 'last SCF energy changes exceed EDIFF or are missing'
                 try:
                     def array(xpath):
